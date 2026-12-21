@@ -1,7 +1,7 @@
 {
   "identifier": "cream_log_exporter",
   "name": "로그 추출기",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "author": "Codex",
   "description": "현재 대화를 원문 그대로 TXT 또는 JSON으로 저장하고 필요한 설정과 루미북스 요약을 함께 백업합니다.",
   "permissions": ["chat_mutation","chats","characters","world_books","personas"],

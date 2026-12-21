@@ -17,9 +17,11 @@ header{font-size:21px;font-weight:700}header>svg{color:var(--accent);width:23px;
 #sub,#info{font-size:13px;color:#75665e;overflow-wrap:anywhere}
 #info:not(:empty){padding-top:7px}
 .group{border-top:1px solid var(--line);margin-top:13px;padding-top:12px}
+#extras{border-top:none}#extras+.group{margin-top:0}
 h2{font-size:17px;line-height:1.4;font-weight:700;margin:0 0 9px}
 .pair>button{flex:1;border:1px solid #dacdc5;font-weight:550}
 .pair [aria-pressed=true]{background:#fae7db;color:var(--accent);border-color:#d5a389;font-weight:700}
+#range{gap:6px}#range button{gap:4px;font-size:14px;white-space:nowrap}
 #range [aria-pressed=true]:before{content:'✓'}
 label{min-height:41px;justify-content:space-between;cursor:pointer}
 label+label{border-top:1px solid #eee6df}
@@ -41,8 +43,8 @@ input:checked:before{transform:translateX(19px)}
 const markup=`<style>${skin}</style><div id="veil" hidden><section role="dialog" aria-modal="true" aria-label="로그 추출기">
 <header>${icon('doc')}로그 추출기<button id="close" aria-label="닫기">${icon('close')}</button></header>
 <div id="sub"></div>
-<div class="group"><h2>추출 범위</h2><div class="pair" id="range"><button id="all">전체</button><button id="direct">직접 선택</button></div><div id="info"></div></div>
-<div class="group"><h2>추가 백업</h2>${Object.entries(labels).map(([k,v])=>'<label>'+v+'<input type="checkbox" role="switch" value="'+k+'"></label>').join('')}</div>
+<div class="group"><h2>추출 범위</h2><div class="pair" id="range"><button id="all">전체</button><button id="direct">직접 선택</button><button id="only">백업만</button></div><div id="info"></div></div>
+<div class="group" id="extras"><h2>추가 백업</h2>${Object.entries(labels).map(([k,v])=>'<label>'+v+'<input type="checkbox" role="switch" value="'+k+'"></label>').join('')}</div>
 <div class="group"><h2>저장 형식</h2><div class="pair"><button id="txt">${icon('doc')}TXT</button><button id="json">${icon('json')}JSON</button></div></div>
 <div class="name"><h2 id="title">파일명</h2><div><input id="name" maxlength="100" aria-labelledby="title"><span id="suffix"></span><button id="pen" aria-label="파일명 수정">${icon('edit')}</button></div></div>
 <div id="notice" role="status"></div><button id="save">${icon('save')}로그 저장</button></section></div>
@@ -62,6 +64,7 @@ function asText(data){
     else if(value)text=Object.entries(value).filter(([,v])=>v!==''&&v!=null).map(([k,v])=>k+'\n'+(typeof v==='object'?JSON.stringify(v,null,2):v)).join('\n\n')
     blocks.push('['+label+']\n'+(text||'(없음)'))
   }
+  if(!data.messages)return blocks.join('\n\n')
   if(blocks.length)blocks.push('[채팅 기록]')
   return blocks.concat(data.messages.map(m=>m.content)).join('\n\n')
 }
@@ -96,7 +99,7 @@ export function setup(ctx){
  }
  function clearJob(){clearTimeout(job?.timer);job=null;clearTimeout(debounce)}
  function close(){
-   clearJob();stopPick();sheet.hidden=true
+   ready=false;clearJob();stopPick();sheet.hidden=true
    chat=null;view=null;messages=[];backup={};order.clear();range=null
    $('sub').textContent=$('name').value=$('info').textContent='';notice('')
  }
@@ -105,19 +108,29 @@ export function setup(ctx){
  })
  observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-spindle-scope']})
  const pressed=(id,v)=>$(id).setAttribute('aria-pressed',String(v))
- function setRange(pair){
-   range=pair;pressed('all',!pair);pressed('direct',!!pair)
+ let only=false,ready=false
+ function syncSave(){
+   const empty=only&&!boxes.some(b=>b.checked)
+   save.disabled=!ready||empty
+   save.lastChild.textContent=only?'백업 저장':'로그 저장'
+   if(only)$('info').textContent=empty?'백업할 항목을 하나 이상 선택해 주세요.':''
+ }
+ function setRange(pair,backupOnly=false){
+   only=backupOnly;pressed('only',only)
+
+   range=pair;pressed('all',!pair&&!only);pressed('direct',!!pair)
    $('info').textContent=pair?(pair[0]+1)+'번 ~ '+(pair[1]+1)+'번 · 메시지 '+(pair[1]-pair[0]+1)+'개':''
+   syncSave()
  }
  function setFormat(f){
    format=f;pressed('txt',f==='txt');pressed('json',f==='json');$('suffix').textContent='.'+f
  }
  function fail(msg){
-   clearJob();save.disabled=true
+   clearJob();ready=false;save.disabled=true
    notice(msg+'\n다시 열거나 백업 선택을 확인해 주세요.')
  }
  function request(op,keys,done){
-   clearJob();save.disabled=true
+   clearJob();ready=false;save.disabled=true
    const key=Date.now()+'-'+Math.random()
    const reset=()=>{clearTimeout(job.timer);job.timer=setTimeout(()=>fail('응답 시간이 초과됐어요.'),60000)}
    job={key,parts:[],count:0,done,reset};reset()
@@ -135,15 +148,15 @@ export function setup(ctx){
    try{prev.done(JSON.parse(prev.parts.join('')))}catch{fail('백업 데이터를 확인하지 못했어요.')}
  })
  function loadBackup(){
-   clearJob();backup={};save.disabled=true
+   clearJob();backup={};ready=false;syncSave()
    const keys=boxes.filter(b=>b.checked).map(b=>b.value)
-   if(!keys.length){notice('');save.disabled=false;return}
+   if(!keys.length){notice('');ready=true;syncSave();return}
    notice('추가 백업을 준비하고 있어요')
    debounce=setTimeout(()=>request('extras',keys,data=>{
      backup=data
      const missing=Object.entries(data).filter(([,v])=>!v||!Object.keys(v).length).map(([k])=>k)
      notice(missing.length?'저장된 내용 없음 · '+missing.join(', '):'')
-     save.disabled=false
+     ready=true;syncSave()
    }),160)
  }
  const unsub=action.onClick(()=>{
@@ -169,6 +182,7 @@ export function setup(ctx){
  $('close').onclick=close
  sheet.onclick=e=>{if(e.target===sheet)close()}
  $('all').onclick=()=>setRange(null)
+ $('only').onclick=()=>setRange(null,true)
  $('txt').onclick=()=>setFormat('txt')
  $('json').onclick=()=>setFormat('json')
  $('pen').onclick=()=>{$('name').focus();$('name').select()}
@@ -239,7 +253,7 @@ export function setup(ctx){
    const filename=$('name').value.trim().replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').replace(/\.(txt|json)$/i,'').replace(/[. ]+$/,'')
    if(!filename){notice('파일명을 입력해 주세요.');$('name').focus();return}
    const [a,b]=range||[0,messages.length-1]
-   const data={chatId:chat,exportedAt:new Date().toISOString(),backup,messages:messages.slice(a,b+1).map((m,i)=>({number:a+i+1,...m}))}
+   const data=only?{backup}:{chatId:chat,exportedAt:new Date().toISOString(),backup,messages:messages.slice(a,b+1).map((m,i)=>({number:a+i+1,...m}))}
    try{
      const json=format==='json'
      const blob=new Blob([json?JSON.stringify(data,null,2):asText(data)],{type:(json?'application/json':'text/plain')+';charset=utf-8'})
